@@ -2,6 +2,7 @@ data/
 models/
 outputs/
 
+*.out
 mprofile_*.dat
 
 .vscode/
