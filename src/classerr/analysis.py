@@ -100,9 +100,11 @@ def get_stats(results: pl.DataFrame) -> dict:
         'sub_retention_weighted': weighted['sub_retention'],
         'ext_accuracy_weighted': weighted['ext_correct'],
         'ext_retention_weighted': weighted['ext_retention'],
-        'sub_generalized_accuracy': summed['sub_widths_sum_cor'] / summed['sub_widths_sum_all'],
-        'ext_generalized_accuracy': summed['ext_widths_sum_cor'] / summed['ext_widths_sum_all'],
     }
+
+    if 'sub_widths_sum_cor' in summed:
+        stats['sub_generalized_accuracy'] = summed['sub_widths_sum_cor'] / summed['sub_widths_sum_all']
+        stats['ext_generalized_accuracy'] = summed['ext_widths_sum_cor'] / summed['ext_widths_sum_all']
 
     for k, v in stats.items():
         stats[k] = v.item()

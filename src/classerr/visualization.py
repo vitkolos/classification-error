@@ -28,12 +28,13 @@ rng = np.random.default_rng(SEED)
 @click.option('--fresh-metadata', is_flag=True)
 def main(visualization, dataset, run_ids, fresh_metadata):
     dataset_path = classerr.utils.DIR_OUTPUTS / dataset
+    common_reports_path = classerr.utils.DIR_REPORTS / dataset / 'common'
+    common_reports_path.mkdir(parents=True, exist_ok=True)
     error_scaling = load_scaling(dataset, dataset_path, fresh_metadata)
 
     match visualization:
-        case 'results':
-            for run_id in run_ids:
-                show_results(dataset, run_id)
+        case 'compare':
+            compare_results(dataset, run_ids, common_reports_path)
 
         case _:
             raise NotImplementedError(f'{visualization} not implemented')
@@ -100,23 +101,28 @@ def wrap_html_tables(tables):
     return f'<!doctype html><html><head>{katex}<style>{style}</style></head><body>{html}</body></html>'
 
 
-def show_results(dataset_name: str, run_id: str):
-    results = load_results(classerr.utils.DIR_OUTPUTS / dataset_name / run_id)
-    described = classerr.analysis.describe(results)
-    stats = classerr.analysis.get_stats(results)
+def compare_results(dataset_name: str, run_ids: list[str], common_reports_path: Path):
+    rows = []
 
-    reports_dir = classerr.utils.DIR_REPORTS / dataset_name / run_id
-    reports_dir.mkdir(parents=True, exist_ok=True)
-    results.write_csv(reports_dir / 'results.csv')
-    described.write_csv(reports_dir / 'described.csv')
+    for run_id in run_ids:
+        results = load_results(classerr.utils.DIR_OUTPUTS / dataset_name / run_id)
+        described = classerr.analysis.describe(results)
+        stats = classerr.analysis.get_stats(results)
 
-    with open(reports_dir / f'stats.json', 'w') as file_json:
-        json.dump(stats, file_json, indent=4)
+        reports_dir = classerr.utils.DIR_REPORTS / dataset_name / run_id
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        results.write_csv(reports_dir / 'results.csv')
+        described.write_csv(reports_dir / 'described.csv')
 
-    df = pl.DataFrame([{'run': run_id, **stats}])
+        with open(reports_dir / f'stats.json', 'w') as file_json:
+            json.dump(stats, file_json, indent=4)
+
+        rows.append({'run': run_id, **stats})
+
+    df = pl.DataFrame(rows)
     html_table = df.style.fmt_number(columns=pl.selectors.float(), decimals=5).as_raw_html()
 
-    with open(reports_dir / "comparison.html", "w") as f:
+    with open(common_reports_path / "comparison.html", "w") as f:
         f.write(wrap_html_tables([html_table]))
 
 
