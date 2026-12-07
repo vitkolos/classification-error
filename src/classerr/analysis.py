@@ -29,7 +29,8 @@ def individual_stats(item: dict) -> dict:
 
         m['retention'] = r['pred_aprx'][target] / r['pred_orig'][target]
 
-        if r['radii_cls'] is not None:
+        # TODO: remove the second condition (it's there for backwards compatibility)
+        if r['radii_cls'] and r['radii_cls'][0] is not None:
             m['widths_sum_cor'], m['widths_sum_all'], m['radius_min'] = \
                 generalized_accuracy_sums(target, r['radii_cls'], r['widths_cls'])
 

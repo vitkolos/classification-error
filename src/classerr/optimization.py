@@ -110,16 +110,16 @@ def analyze_polytope_sub(
     result.point_max_err = max_err.x.reshape_as(point)
     result.predict(model_orig, model_aprx)
 
-    # approach 3: generalized accuracy
-    if generalized_acc_widths:
-        result.widths_cls, result.radii_cls = compute_classes_mean_widths(metadata, A_sub, b_sub, lp_aprx)
-
     # initialize the exploration of the extended polytope
     lp_sub_hashable = (lp_orig.to_polytope_hashable(), lp_aprx.to_polytope_hashable())
     spt.polytopes[lp_sub_hashable] = max_err
     spt.exploration.append((1, max_err))
-    spt.widths_cls.append(result.widths_cls)
-    spt.radii_cls.append(result.radii_cls)
+
+    # approach 3: generalized accuracy
+    if generalized_acc_widths:
+        result.widths_cls, result.radii_cls = compute_classes_mean_widths(metadata, A_sub, b_sub, lp_aprx)
+        spt.widths_cls.append(result.widths_cls)
+        spt.radii_cls.append(result.radii_cls)
 
     return result
 
