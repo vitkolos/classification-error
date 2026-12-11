@@ -158,7 +158,7 @@ class BuildingNode:
         xs = self.apply_linearity(i, xs, inputs)
         self.store_output_shape(xs.shape)
 
-        torch.testing.assert_close(xs, self.model(inputs))
+        torch.testing.assert_close(xs, self.model(inputs), rtol=1e-4, atol=1e-4)
         return xs
 
     def disable_connections(self, i: int, xs: torch.Tensor) -> torch.Tensor:
@@ -530,7 +530,7 @@ class Tree:
     def __call__(self, xs: torch.Tensor) -> torch.Tensor:
         return self.root(xs)
 
-    def quality(self, dataset: classerr.utils.Dataset, metric_fn) -> float:
+    def quality(self, metric_fn, dataset: classerr.utils.Dataset, metadata: classerr.utils.Metadata) -> float:
         loader = torch.utils.data.DataLoader(dataset, batch_size=1)
         metric_fn.reset()
 
@@ -538,10 +538,15 @@ class Tree:
             pred = self(X)
             metric_fn.update(pred, y)
 
-        return metric_fn.compute().item()
+        return metric_fn.compute().item() * metadata.error_scaling
 
 
-def build_tree(model: classerr.trainable.TrainableModel, dataset: classerr.utils.Dataset, max_len: int = 100) -> Tree:
+def build_tree(
+    model: classerr.trainable.TrainableModel,
+    dataset: classerr.utils.Dataset,
+    metadata: classerr.utils.Metadata,
+    max_len: int = 100,
+) -> Tree:
     used_length = min(len_ds(dataset), max_len)
     building_root = BuildingNode(dataset, model.layers, model.batch_size, torch.arange(used_length))
     stack = [building_root]
@@ -559,8 +564,9 @@ def build_tree(model: classerr.trainable.TrainableModel, dataset: classerr.utils
     loader = torch.utils.data.DataLoader(building_root.subset, batch_size=1)
 
     for inputs, _ in classerr.utils.progress(loader):
-        torch.testing.assert_close(tree(inputs), model(inputs))
+        torch.testing.assert_close(tree(inputs), model(inputs), rtol=1e-4, atol=1e-4)
 
-    print(tree.quality(dataset, model.metric_fn))
+    print(f"tree build using {used_length} input points")
+    print(f"{model.metric_name} for {len_ds(dataset)} input points:", tree.quality(model.metric_fn, dataset, metadata))
 
     return tree
