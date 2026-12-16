@@ -40,14 +40,15 @@ def main(visualization, dataset, run_ids, fresh_metadata):
             raise NotImplementedError(f'{visualization} not implemented')
 
 
+# affects the order of columns in tables
 TEX_ALIASES = {
     'point_accuracy_mean': r'\alpha_T',
-    'point_retention_mean': r'\overline{y}_T',
     'sub_accuracy_mean': r'\alpha_{\Xi_T}',
-    'sub_retention_mean': r'\overline{y}_{\Xi_T}',
     'sub_accuracy_weighted': r'\alpha_{\Xi_T}^{\widetilde d}',
-    'sub_retention_weighted': r'\overline{y}_{\Xi_T}^{\widetilde d}',
     'ext_accuracy_weighted': r'\alpha_{\overline{\Xi}_{T_P}}^{\widetilde d}',
+    'point_retention_mean': r'\overline{y}_T',
+    'sub_retention_mean': r'\overline{y}_{\Xi_T}',
+    'sub_retention_weighted': r'\overline{y}_{\Xi_T}^{\widetilde d}',
     'ext_retention_weighted': r'\overline{y}_{\overline{\Xi}_{T_P}}^{\widetilde d}',
     'sub_generalized_accuracy': r'\gamma_T',
     'ext_generalized_accuracy': r'\gamma_{T_P}',
@@ -117,7 +118,9 @@ def compare_results(dataset_name: str, run_ids: list[str], common_reports_path: 
         with open(reports_dir / f'stats.json', 'w') as file_json:
             json.dump(stats, file_json, indent=4)
 
-        rows.append({'run': run_id, **stats})
+        sorted_keys = TEX_ALIASES.keys()  # dirty hack
+        sorted_stats = {key: stats[key] for key in sorted_keys if key in stats}
+        rows.append({'run': run_id, **sorted_stats})
 
     df = pl.DataFrame(rows)
     html_table = df.style.fmt_number(columns=pl.selectors.float(), decimals=5).as_raw_html()
