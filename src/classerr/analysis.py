@@ -27,7 +27,10 @@ def individual_stats(item: dict) -> dict:
         m['correct'] = torch.isclose(r['pred_aprx'][target], max_pred_aprx, rtol=1e-7, atol=1e-9)
         m['correct_dist'] = max_pred_aprx - r['pred_aprx'][target]
 
-        m['retention'] = r['pred_aprx'][target] / r['pred_orig'][target]
+        y_orig = torch.softmax(r['pred_orig'], dim=0)
+        y_aprx = torch.softmax(r['pred_aprx'], dim=0)
+        m['retention'] = y_aprx[target] / y_orig[target]
+        m['retention2'] = 1.0 - torch.abs(y_aprx[target] - y_orig[target])
 
         # TODO: remove the second condition (it's there for backwards compatibility)
         if r['radii_cls'] and r['radii_cls'][0] is not None:
@@ -68,8 +71,10 @@ def weighted_average(results: pl.DataFrame) -> pl.DataFrame:
     pairs = {
         'sub_correct': 'sub_width',
         'sub_retention': 'sub_width',
+        'sub_retention2': 'sub_width',
         'ext_correct': 'ext_width',
         'ext_retention': 'ext_width',
+        'ext_retention2': 'ext_width',
     }
     exprs = {'statistic': pl.lit('weighted')}
 
@@ -94,12 +99,16 @@ def get_stats(results: pl.DataFrame) -> dict:
     stats = {
         'point_accuracy_mean': mean['point_correct'],
         'point_retention_mean': mean['point_retention'],
+        'point_retention2_mean': mean['point_retention2'],
         'sub_accuracy_mean': mean['sub_correct'],
         'sub_retention_mean': mean['sub_retention'],
+        'sub_retention2_mean': mean['sub_retention2'],
         'sub_accuracy_weighted': weighted['sub_correct'],
         'sub_retention_weighted': weighted['sub_retention'],
+        'sub_retention2_weighted': weighted['sub_retention2'],
         'ext_accuracy_weighted': weighted['ext_correct'],
         'ext_retention_weighted': weighted['ext_retention'],
+        'ext_retention2_weighted': weighted['ext_retention2'],
     }
 
     if 'sub_widths_sum_cor' in summed:

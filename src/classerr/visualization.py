@@ -50,6 +50,10 @@ TEX_ALIASES = {
     'sub_retention_mean': r'\overline{y}_{\Xi_T}',
     'sub_retention_weighted': r'\overline{y}_{\Xi_T}^{\widetilde d}',
     'ext_retention_weighted': r'\overline{y}_{\overline{\Xi}_{T_P}}^{\widetilde d}',
+    'point_retention2_mean': r'\overline{y}_T',
+    'sub_retention2_mean': r'\overline{y}_{\Xi_T}',
+    'sub_retention2_weighted': r'\overline{y}_{\Xi_T}^{\widetilde d}',
+    'ext_retention2_weighted': r'\overline{y}_{\overline{\Xi}_{T_P}}^{\widetilde d}',
     'sub_generalized_accuracy': r'\gamma_T',
     'ext_generalized_accuracy': r'\gamma_{T_P}',
 }

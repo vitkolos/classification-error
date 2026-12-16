@@ -16,8 +16,11 @@ MCMC_NUM_POINTS = 150
 @dataclasses.dataclass
 class PolytopeResult:
     point_max_err: torch.Tensor | None = None
+
+    # linear predictions (before softmax)
     pred_orig: torch.Tensor | None = None
     pred_aprx: torch.Tensor | None = None
+
     width: float | None = None
     width_pt: torch.Tensor | None = None
 
