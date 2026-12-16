@@ -56,8 +56,7 @@ def main(experiment, dataset, run_name, reduction, bits, solver, items, jobs):
                                                   model_orig.layers, model_aprx.layers, samples_test, jobs)
 
             case 'tree':
-                tree = classerr.tree.build_tree(model_orig, data_split.dev)
-                print("tree built")
+                tree = classerr.tree.build_tree(model_orig, data_split.dev, data_split.metadata, 1000)
 
 
 if __name__ == '__main__':

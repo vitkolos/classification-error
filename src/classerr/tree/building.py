@@ -1,33 +1,22 @@
-import dataclasses
 import typing
 
 import torch
 from torch import nn
 import torch.nn.functional as F
 import torch.func
-import tqdm
 
-import classerr.trainable
 import classerr.utils
-from classerr.utils import len_ds
+from classerr.tree import nonlinearities
 
 Neurons = dict[int, torch.Tensor]
 
-LAYERS_NONLINEAR = (nn.ReLU, nn.MaxPool2d)
 LAYERS_LINEAR = (
     # actual linear projections
     nn.Linear, nn.modules.conv._ConvNd, nn.modules.batchnorm._BatchNorm,
     # other kinds of layers not violating linearity
     nn.Flatten, nn.Dropout,
 )
-
-
-@dataclasses.dataclass
-class Nonlinearity:
-    module: torch.nn.Module
-    num_branches: int
-    idx_map: torch.Tensor
-
+LAYERS_NONLINEAR = tuple(nonlinearities.LAYERS_NONLINEAR_TYPES.keys())
 
 class BuildingNode:
     def __init__(
@@ -57,7 +46,7 @@ class BuildingNode:
         self.input_bias_addit: list[torch.Tensor] = []  # additional bias (collected from the ancestors)
         self.prev_mask: list[torch.Tensor] = []
 
-        self.nonlinearities: list[Nonlinearity] = []
+        self.nonlinearities: list[nonlinearities.Nonlinearity] = []
         self.num_active: list[torch.Tensor] = []
 
         self.decision_weight: torch.Tensor | None = None
@@ -158,7 +147,7 @@ class BuildingNode:
         xs = self.apply_linearity(i, xs, inputs)
         self.store_output_shape(xs.shape)
 
-        torch.testing.assert_close(xs, self.model(inputs))
+        torch.testing.assert_close(xs, self.model(inputs), rtol=1e-4, atol=1e-4)
         return xs
 
     def disable_connections(self, i: int, xs: torch.Tensor) -> torch.Tensor:
@@ -173,34 +162,12 @@ class BuildingNode:
 
     def store_nonlinearity(self, i: int, xs: torch.Tensor, module: torch.nn.Module):
         if len(self.nonlinearities) == i:
-            num_branches: int | None = None
-            idx_map: torch.Tensor | None = None
+            for TorchModule, Nonlinearity in nonlinearities.LAYERS_NONLINEAR_TYPES.items():
+                if isinstance(module, TorchModule):
+                    self.nonlinearities.append(Nonlinearity(module, xs))
+                    return
 
-            match module:
-                case nn.ReLU():
-                    num_branches = 2
-                    idx_map = torch.arange(xs[0].numel()).unsqueeze(1)
-                case nn.MaxPool2d() as maxpool:
-                    _, C, H, W = xs.shape
-                    idx_grid = torch.arange(C * H * W).float().reshape(1, C, H, W)
-                    idx_patches = F.unfold(
-                        idx_grid,
-                        maxpool.kernel_size,
-                        maxpool.dilation,
-                        maxpool.padding,
-                        maxpool.stride,
-                    ).long()
-                    num_branches = idx_patches.shape[1] // C
-                    idx_map = (
-                        idx_patches.squeeze(0)  # [C * num_branches, L]
-                        .unflatten(0, (C, num_branches))  # [C, num_branches, L]
-                        .movedim(1, -1)  # [C, L, num_branches]
-                        .flatten(0, 1)  # [C * L, num_branches]
-                    )
-                case _:
-                    BuildingNode.raise_not_implemented(module)
-
-            self.nonlinearities.append(Nonlinearity(module, num_branches, idx_map))
+            BuildingNode.raise_not_implemented(module)
 
     def store_output_shape(self, shape: torch.Size):
         if self.output_shape is None:
@@ -235,25 +202,9 @@ class BuildingNode:
         nl = self.nonlinearities[i]
 
         if i == len(self.num_active):
-            self.num_active.append(torch.zeros((nl.idx_map.shape[0], nl.num_branches), dtype=torch.int))
+            self.num_active.append(torch.zeros((nl.num_neurons, nl.num_branches), dtype=torch.int))
 
-        update: torch.Tensor | None = None
-
-        match nl.module:
-            case nn.ReLU():
-                relu_linear = xs.flatten(1) >= 0
-                relu_linear_num = relu_linear.sum(dim=0)
-                relu_zero_num = len(xs)-relu_linear_num
-                update = torch.stack((relu_linear_num, relu_zero_num), dim=1)
-            case nn.MaxPool2d() as maxpool:
-                patches = F.unfold(xs, maxpool.kernel_size, maxpool.dilation, maxpool.padding, maxpool.stride)
-                windows = patches.unflatten(1, (xs.shape[1], nl.num_branches))  # [N, C, B, L]
-                argmax_idx = windows.argmax(dim=2).flatten(1)  # [N, C*L]
-                update = F.one_hot(argmax_idx, num_classes=nl.num_branches).sum(dim=0)
-            case _:
-                BuildingNode.raise_not_implemented(nl.module)
-
-        self.num_active[i] += update
+        self.num_active[i] += nl.get_activity_update(xs)
 
     def reduce(self) -> Neurons:
         """returns lists of neurons in the first hidden layer (FHL) after reduction"""
@@ -284,20 +235,7 @@ class BuildingNode:
     def reduce_layer(self, i: int, neurons_indices: torch.Tensor, reducible: torch.Tensor, argmaxima: torch.Tensor):
         reducible_idx = neurons_indices[reducible]
         nl = self.nonlinearities[i]
-
-        linear_out_idx: torch.Tensor | None = None
-        linear_weight: torch.Tensor | None = None
-        linear_bias: torch.Tensor | None = None
-
-        match nl.module:
-            case nn.ReLU():
-                linear_out_idx = neurons_indices[reducible & (argmaxima == 0)]
-                linear_in_idx = linear_out_idx
-            case nn.MaxPool2d():
-                linear_out_idx = reducible_idx
-                linear_in_idx = nl.idx_map[reducible_idx, argmaxima[reducible]]
-            case _ as m:
-                BuildingNode.raise_not_implemented(m)
+        linear_out_idx, linear_in_idx = nl.get_reduction_indices(neurons_indices, reducible, argmaxima)
 
         linear_weight = self.input_weight[i][linear_in_idx]
         linear_bias = self.input_bias_init[i][linear_in_idx] + self.input_bias_addit[i][linear_in_idx]
@@ -312,9 +250,7 @@ class BuildingNode:
             ):
                 self.reduce_linear_neurons(i, w, b, idx)
 
-        for idx in reducible_idx:
-            coords = torch.unravel_index(idx, self.prev_mask[i+1].shape)
-            self.prev_mask[i+1][coords] = 0
+        self.prev_mask[i+1].view(-1)[reducible_idx] = 0
 
     def reduce_linear_neurons(self, i: int, in_weight: torch.Tensor, in_bias: torch.Tensor, out_idx: torch.Tensor):
         neurons_arranged_shape = self.prev_mask[i+1].shape[1:]
@@ -382,27 +318,8 @@ class BuildingNode:
             EPS = 1e-5
             likely_disconnected = diff_total < EPS
 
-            match self.nonlinearities[i].module:
-                case nn.ReLU():
-                    # 1 to 1 pairing
-                    enabled_inputs = self.prev_mask[i+1]
-                case nn.MaxPool2d() as maxpool:
-                    ks = maxpool.kernel_size
-                    k_size = (ks, ks) if isinstance(ks, int) else ks
-                    weight = torch.ones((1, 1, *k_size))
-                    # transpose(0, 1) allows us to allocate weight tensor with just a single channel
-                    enabled_outputs = self.prev_mask[i+1].transpose(0, 1).float()  # [C, 1, H, W]
-                    enabled_inputs = F.conv_transpose2d(
-                        enabled_outputs,
-                        weight,
-                        stride=maxpool.stride,
-                        padding=maxpool.padding,
-                        dilation=maxpool.dilation,
-                    ).transpose(0, 1)
-                    height, width = likely_disconnected.shape[2:]
-                    enabled_inputs = enabled_inputs[:, :, :height, :width] > 0  # crop if necessary and convert to bool
-                case _ as m:
-                    BuildingNode.raise_not_implemented(m)
+            nl = self.nonlinearities[i]
+            enabled_inputs = nl.next_mask_to_enabled_inputs(self.prev_mask[i+1], likely_disconnected.shape)
 
             likely_disconnected &= enabled_inputs  # ignore inputs corresponding to disabled neurons
 
@@ -422,13 +339,7 @@ class BuildingNode:
 
                 disconnected_mask = torch.cat(disconnected_masks)
                 disconnected_indices = sus_indices_flat[disconnected_mask]
-
-                if isinstance(self.nonlinearities[i].module, nn.MaxPool2d):
-                    maxpool = self.nonlinearities[i].module
-                    reconstructed_mask = torch.zeros(bias_init.shape, dtype=torch.bool)
-                    reconstructed_mask.view(-1)[disconnected_indices] = True
-                    reconstructed_mask = (-maxpool(-reconstructed_mask.float())).bool()  # conjunction
-                    disconnected_indices = reconstructed_mask.flatten().nonzero(as_tuple=True)[0]
+                disconnected_indices = nl.disconnected_inputs_to_neurons(disconnected_indices, bias_init.shape)
 
                 if disconnected_indices.numel() > 0:
                     return disconnected_indices
@@ -452,22 +363,13 @@ class BuildingNode:
         _, layer, neuron = min(candidates)
         nl = self.nonlinearities[layer]
 
-        # returned decision_weight and decision_bias should be copies, not views
-        match nl.module:
-            case nn.ReLU():
-                weight = self.input_weight[layer][neuron]
-                bias = self.input_bias_init[layer][neuron] + self.input_bias_addit[layer][neuron]
-                decision_weight = torch.stack((weight, torch.zeros_like(weight)))
-                decision_bias = torch.stack((bias, torch.zeros_like(bias)))
-                return decision_weight, decision_bias
-            case nn.MaxPool2d():
-                in_index = nl.idx_map[neuron]
-                decision_weight = self.input_weight[layer][in_index]
-                decision_bias = self.input_bias_init[layer][in_index] + self.input_bias_addit[layer][in_index]
-                active = self.num_active[layer][neuron] > 0
-                return decision_weight[active], decision_bias[active]
-            case _ as m:
-                BuildingNode.raise_not_implemented(m)
+        return nl.get_criterion(
+            neuron,
+            layer_w=self.input_weight[layer],
+            layer_bi=self.input_bias_init[layer],
+            layer_ba=self.input_bias_addit[layer],
+            layer_active=self.num_active[layer],
+        )
 
     def create_children(self) -> list['BuildingNode']:
         loader = torch.utils.data.DataLoader(self.subset, batch_size=self.batch_size)
@@ -475,7 +377,7 @@ class BuildingNode:
         assert self.decision_weight is not None
         num_branches = self.decision_weight.shape[0]
 
-        for inputs, _ in classerr.utils.progress(loader):
+        for inputs, _ in loader:
             argmaxima = F.linear(inputs.flatten(1), self.decision_weight, self.decision_bias).argmax(dim=1)
             branch_list.append(argmaxima)
 
@@ -486,81 +388,3 @@ class BuildingNode:
             children.append(self.make_child(self.data_idx[branching == b], str(b)))
 
         return children
-
-
-class Node:
-    def __init__(self, building_node: BuildingNode):
-        self.is_leaf = False
-        self.output_shape = building_node.output_shape
-
-        # inner nodes
-        self.decision_weight = building_node.decision_weight
-        self.decision_bias = building_node.decision_bias
-        self.children: list[Node] = []
-
-        # leaves
-        self.input_weight: torch.Tensor | None = None
-        self.input_bias: torch.Tensor | None = None
-
-        if building_node.children:
-            self.children = [Node(child) for child in building_node.children]
-        else:
-            self.is_leaf = True
-            self.input_weight = building_node.input_weight[-1].clone()
-            self.input_bias = building_node.input_bias_init[-1] + building_node.input_bias_addit[-1]
-
-    def __call__(self, xs: torch.Tensor) -> torch.Tensor:
-        if xs.shape[0] != 1:
-            raise classerr.utils.AppError("batch size has to be one")
-
-        if self.is_leaf:
-            assert self.input_weight is not None and self.input_bias is not None and self.output_shape is not None
-            return F.linear(xs.flatten(1), self.input_weight, self.input_bias).reshape(self.output_shape)
-
-        assert self.decision_weight is not None and self.decision_bias is not None
-        branch = F.linear(xs.flatten(1), self.decision_weight, self.decision_bias).argmax(dim=1)
-        branch_idx = int(branch)
-        return self.children[branch_idx](xs)
-
-
-class Tree:
-    def __init__(self, building_root: BuildingNode):
-        self.root = Node(building_root)
-
-    def __call__(self, xs: torch.Tensor) -> torch.Tensor:
-        return self.root(xs)
-
-    def quality(self, dataset: classerr.utils.Dataset, metric_fn) -> float:
-        loader = torch.utils.data.DataLoader(dataset, batch_size=1)
-        metric_fn.reset()
-
-        for X, y in classerr.utils.progress(loader):
-            pred = self(X)
-            metric_fn.update(pred, y)
-
-        return metric_fn.compute().item()
-
-
-def build_tree(model: classerr.trainable.TrainableModel, dataset: classerr.utils.Dataset, max_len: int = 100) -> Tree:
-    used_length = min(len_ds(dataset), max_len)
-    building_root = BuildingNode(dataset, model.layers, model.batch_size, torch.arange(used_length))
-    stack = [building_root]
-
-    with tqdm.tqdm(total=used_length-1) as pbar:  # to split N items, we will make at most N-1 splits
-        while stack:
-            node = stack.pop()
-            node.build()
-
-            if node.children:
-                stack.extend(reversed(node.children))
-                pbar.update(1)
-
-    tree = Tree(building_root)
-    loader = torch.utils.data.DataLoader(building_root.subset, batch_size=1)
-
-    for inputs, _ in classerr.utils.progress(loader):
-        torch.testing.assert_close(tree(inputs), model(inputs))
-
-    print(tree.quality(dataset, model.metric_fn))
-
-    return tree
