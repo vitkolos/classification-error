@@ -54,8 +54,8 @@ def collect(module: nn.Module, message: Message, constraints: Constraints) -> Me
             return collect_linear(module, message, constraints)
         case nn.BatchNorm1d():
             return collect_batch_norm1d(module, message, constraints)
-        case nn.Conv2d():
-            return collect_conv2d(module, message, constraints)
+        case nn.Conv1d() | nn.Conv2d():
+            return collect_conv(module, message, constraints)
         # activation
         case nn.ReLU():
             return collect_relu(module, message, constraints)
@@ -66,7 +66,7 @@ def collect(module: nn.Module, message: Message, constraints: Constraints) -> Me
             if module.training:
                 raise AppError('Dropout layer is in training mode')
             return message
-        case nn.Flatten():
+        case nn.Flatten() | nn.Unflatten():
             return message.apply(module)
 
     raise NotImplementedError(f"neurons.collect is not implemented for '{type(module).__name__}' object")
@@ -116,10 +116,10 @@ def collect_batch_norm1d(batch_norm1d: nn.BatchNorm1d, message: Message, constra
     return message
 
 
-def collect_conv2d(conv2d: nn.Conv2d, message: Message, constraints: Constraints) -> Message:
-    message.point = conv2d(message.point)
-    message.s_weight = conv2d._conv_forward(message.s_weight, conv2d.weight, None)
-    message.s_bias = conv2d(message.s_bias)
+def collect_conv(conv: nn.Conv1d | nn.Conv2d, message: Message, constraints: Constraints) -> Message:
+    message.point = conv(message.point)
+    message.s_weight = conv._conv_forward(message.s_weight, conv.weight, None)
+    message.s_bias = conv(message.s_bias)
     return message
 
 
@@ -129,6 +129,10 @@ def collect_relu(relu: nn.ReLU, message: Message, constraints: Constraints) -> M
     # - non-strict inequality ensures that the unsaturated set stays the same for all the points in the polytope
     # - strict inequality would cause smaller unsaturated set for points from some of the edges of the polytope
     #   -> it would be possible to "move" from one polytope to another (but only in one direction)
+
+    if unsaturated.shape[0] != 1:
+        raise AppError(f'message.point has a weird shape {unsaturated.shape}')
+
     unsaturated_sq = unsaturated.squeeze(0)
     message.point = relu(message.point)
 

@@ -11,6 +11,30 @@ def approximate_exponential_piecewise(xmin: float, xmax: float, num_internal: in
     return layers
 
 
+def to_multistream(exp_layers: nn.Sequential) -> nn.Sequential:
+    l1, relu, l2 = exp_layers
+    hidden = l1.out_features
+
+    conv1 = nn.Conv1d(1, hidden, kernel_size=1)
+    conv2 = nn.Conv1d(hidden, 1, kernel_size=1)
+
+    with torch.no_grad():
+        conv1.weight.copy_(l1.weight.unsqueeze(-1))
+        if l1.bias is not None:
+            conv1.bias.copy_(l1.bias)
+        conv2.weight.copy_(l2.weight.unsqueeze(-1))
+        if l2.bias is not None:
+            conv2.bias.copy_(l2.bias)
+
+    return nn.Sequential(
+        nn.Unflatten(1, (1, -1)),  # (B, k) -> (B, 1, k)
+        conv1,
+        relu,
+        conv2,
+        nn.Flatten(1),             # (B, 1, k) -> (B, k)
+    )
+
+
 @torch.no_grad()
 def construct_piecewise_layers(points: torch.Tensor) -> nn.Sequential:
     """we construct N(x) = z[0] + sum_{i=0}^{r} R(m[i]*x + b[i] - z[i]) - sum_{i=0}^{r-1} R(m[i]*x + b[i] - z[i+1])"""
