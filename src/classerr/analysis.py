@@ -29,7 +29,6 @@ def individual_stats(item: dict) -> dict:
 
         y_orig = torch.softmax(r['pred_orig'], dim=0)
         y_aprx = torch.softmax(r['pred_aprx'], dim=0)
-        m['retention'] = y_aprx[target] / y_orig[target]
         m['retention2'] = 1.0 - torch.abs(y_aprx[target] - y_orig[target])
 
         # TODO: remove the second condition (it's there for backwards compatibility)
@@ -70,10 +69,8 @@ def generalized_accuracy_sums(target: int, radii: list, widths: list) -> tuple:
 def weighted_average(results: pl.DataFrame) -> pl.DataFrame:
     pairs = {
         'sub_correct': 'sub_width',
-        'sub_retention': 'sub_width',
         'sub_retention2': 'sub_width',
         'ext_correct': 'ext_width',
-        'ext_retention': 'ext_width',
         'ext_retention2': 'ext_width',
     }
     exprs = {'statistic': pl.lit('weighted')}
@@ -98,16 +95,12 @@ def get_stats(results: pl.DataFrame) -> dict:
     weighted = weighted_average(results)
     stats = {
         'point_accuracy_mean': mean['point_correct'],
-        'point_retention_mean': mean['point_retention'],
         'point_retention2_mean': mean['point_retention2'],
         'sub_accuracy_mean': mean['sub_correct'],
-        'sub_retention_mean': mean['sub_retention'],
         'sub_retention2_mean': mean['sub_retention2'],
         'sub_accuracy_weighted': weighted['sub_correct'],
-        'sub_retention_weighted': weighted['sub_retention'],
         'sub_retention2_weighted': weighted['sub_retention2'],
         'ext_accuracy_weighted': weighted['ext_correct'],
-        'ext_retention_weighted': weighted['ext_retention'],
         'ext_retention2_weighted': weighted['ext_retention2'],
     }
 

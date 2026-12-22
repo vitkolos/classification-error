@@ -1,0 +1,86 @@
+import functools
+import numpy as np
+import torch
+from torch import nn
+
+
+def approximate_exponential_piecewise(xmin: float, xmax: float, num_internal: int) -> nn.Sequential:
+    points = find_points(xmin, xmax, num_internal)
+    points = torch.from_numpy(points).to(dtype=torch.get_default_dtype())
+    layers = construct_piecewise_layers(points)
+    return layers
+
+
+@torch.no_grad()
+def construct_piecewise_layers(points: torch.Tensor) -> nn.Sequential:
+    """we construct N(x) = z[0] + sum_{i=0}^{r} R(m[i]*x + b[i] - z[i]) - sum_{i=0}^{r-1} R(m[i]*x + b[i] - z[i+1])"""
+    a = points
+    z = torch.exp(a)
+    r = len(a) - 2
+
+    hidden_layer = nn.Linear(1, 2*r+1)
+    output_layer = nn.Linear(2*r+1, 1)
+    offset = r+1
+
+    output_layer.bias[0] = z[0]
+
+    for i in range(r+1):
+        m = (z[i+1] - z[i]) / (a[i+1] - a[i])
+        b = (a[i+1]*z[i] - a[i]*z[i+1]) / (a[i+1] - a[i])
+
+        # first sum from i=0 to r
+        output_layer.weight[0, i] = +1.0
+        hidden_layer.weight[i, 0] = m
+        hidden_layer.bias[i] = b - z[i]
+
+        # second sum from i=0 to r-1
+        if i < r:
+            output_layer.weight[0, offset+i] = -1.0
+            hidden_layer.weight[offset+i, 0] = m
+            hidden_layer.bias[offset+i] = b - z[i+1]
+
+    return nn.Sequential(hidden_layer, nn.ReLU(), output_layer)
+
+
+@functools.lru_cache
+def find_points(xmin: float, xmax: float, num_internal: int, tol: float = 1e-6, max_epochs: int = 1000) -> np.ndarray:
+    r = num_internal
+    a = np.linspace(xmin, xmax, r + 2)
+
+    for _ in range(max_epochs):
+        max_change = 0.0
+
+        for i in range(1, r + 1):
+            old_val = a[i]
+            new_val = np.log((np.exp(a[i + 1]) - np.exp(a[i - 1])) / (a[i + 1] - a[i - 1]))
+            a[i] = new_val
+            diff = abs(new_val - old_val)
+
+            if diff > max_change:
+                max_change = diff
+
+        if max_change < tol:
+            break
+
+    return a
+
+
+if __name__ == "__main__":
+    import matplotlib.pyplot as plt
+
+    y_approx = approximate_exponential_piecewise(-5, 5, 14)
+    x = torch.linspace(-1, 3, 10000)
+
+    y_exact = torch.exp(x)
+
+    input_x = x.reshape(-1, 1)
+    y_approx_values = y_approx(input_x).detach().flatten()
+
+    plt.plot(x, y_exact, label='exp(x)', color='blue')
+    plt.plot(x, y_approx_values, label='piecewise linear N(x)', color='red')
+    plt.title('Piecewise linear approximation of exp(x)')
+    plt.xlabel('x')
+    plt.ylabel('y')
+    plt.legend()
+    plt.grid()
+    plt.show()
