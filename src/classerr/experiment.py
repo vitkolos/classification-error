@@ -107,11 +107,29 @@ def single(
 ) -> dict[str, opt.PolytopeResult]:
     """'point' needs to be a single input (not a batch)"""
     spt = opt.Subpolytopes()
+    prob_threshold = 0.65
 
     result_point = opt.analyze_point(model_orig, model_aprx, point)
-    result_sub, result_ext = None, None
-    # result_sub = opt.analyze_polytope_sub(metadata, model_orig, model_aprx, point, target, spt, generalized_acc_widths)
+    orig_satisfies_threshold = result_point.pred_orig.softmax(0)[target] >= prob_threshold
+    result_sub, result_ext, result_ce = None, None, None
+
+    result_sub = opt.analyze_polytope_sub(metadata, model_orig, model_aprx, point, target, spt, generalized_acc_widths)
     # result_ext = opt.analyze_polytope_ext(metadata, model_orig, model_aprx, point, target, spt, generalized_acc_widths)
-    result_ce = opt.analyze_cross_entropy(metadata, model_orig, model_aprx, point, target, prob_threshold=0.5)
+
+    if orig_satisfies_threshold:
+        result_ce = opt.analyze_cross_entropy(metadata, model_orig, model_aprx, point, target, prob_threshold)
+
+    import classerr.exponential
+
+    def outputs_to_points(outputs):
+        outputs = outputs.squeeze()
+        outputs = outputs-outputs[target]
+        outputs = outputs[torch.arange(len(outputs)) != target]
+        return outputs
+
+    params = classerr.exponential.ExpParams(-5, 5, 14)
+    print(result_point.pred_aprx.shape)
+    classerr.exponential.plot_exp(params, (-5, 0), [outputs_to_points(result_point.pred_aprx), outputs_to_points(result_ce.pred_aprx)])
 
     return {'result_point': result_point, 'result_sub': result_sub, 'result_ext': result_ext, 'result_ce': result_ce}
+

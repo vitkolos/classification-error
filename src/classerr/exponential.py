@@ -121,22 +121,36 @@ def find_points(xmin: float, xmax: float, num_internal: int, tol: float = 1e-6, 
     return a
 
 
-if __name__ == "__main__":
+def plot_exp(params: ExpParams, plot_limits: tuple[int, int], extra_points: list[torch.Tensor] | None = None):
     import matplotlib.pyplot as plt
 
-    y_approx = approximate_exponential_piecewise(-5, 5, 14)
-    x = torch.linspace(-1, 3, 10000)
+    points = find_points(params.xmin, params.xmax, params.num_internal)
+    points = torch.from_numpy(points).to(dtype=torch.get_default_dtype())
+    exp_approx = construct_piecewise_layers(points)
+
+    start, stop = plot_limits
+    x = torch.linspace(start, stop, 10000)
 
     y_exact = torch.exp(x)
-
-    input_x = x.reshape(-1, 1)
-    y_approx_values = y_approx(input_x).detach().flatten()
+    y_approx = exp_approx(x.unsqueeze(1)).detach().flatten()
 
     plt.plot(x, y_exact, label='exp(x)', color='blue')
-    plt.plot(x, y_approx_values, label='piecewise linear N(x)', color='red')
+    plt.plot(x, y_approx, label='piecewise linear N(x)', color='red')
+
+    if extra_points is not None:
+        for xs in extra_points:
+            y_approx_points = exp_approx(xs.reshape(-1, 1)).detach().flatten()
+            plt.scatter(xs, y_approx_points)
+
     plt.title('Piecewise linear approximation of exp(x)')
     plt.xlabel('x')
     plt.ylabel('y')
     plt.legend()
     plt.grid()
     plt.show()
+
+
+if __name__ == "__main__":
+    params = ExpParams(-5, 5, 14)
+    plot_limits = (-1, 3)
+    plot_exp(params, plot_limits)
