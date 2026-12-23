@@ -87,8 +87,8 @@ class DriveMLP(classerr.trainable.TrainableModel):
             )
         )
         self.configure(
-            loss_fn=nn.CrossEntropyLoss(),
-            optimizer=torch.optim.AdamW(self.parameters(), lr=1e-3, weight_decay=1e-5),
+            loss_fn=nn.CrossEntropyLoss(label_smoothing=0.1),
+            optimizer=torch.optim.AdamW(self.parameters(), lr=1e-3, weight_decay=1e-2),
             metric_fn=torchmetrics.Accuracy('multiclass', num_classes=11),
             epochs=50,
         )
