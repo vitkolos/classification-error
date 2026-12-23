@@ -1,17 +1,49 @@
 import functools
+from typing import NamedTuple
+
 import numpy as np
 import torch
 from torch import nn
 
 
-def approximate_exponential_piecewise(xmin: float, xmax: float, num_internal: int) -> nn.Sequential:
-    points = find_points(xmin, xmax, num_internal)
+class ExpParams(NamedTuple):
+    xmin: float
+    xmax: float
+    num_internal: int
+
+
+@torch.no_grad()
+def create_sum_exp_net(model: nn.Module, num_classes: int, target: int, exp_params: ExpParams) -> nn.Module:
+    subtraction = nn.Linear(num_classes, num_classes-1, bias=False)
+    rows = torch.arange(num_classes-1)
+    other_indices = [k for k in range(num_classes) if k != target]
+    subtraction.weight.zero_()
+    subtraction.weight[rows, other_indices] = 1.0
+    subtraction.weight[rows, target] = -1.0
+
+    exp_layers = approximate_exponential_piecewise(exp_params)
+    exp_multistream = exp_approx_to_multistream(exp_layers)
+    exp_multistream.track_input = 'exp'  # input tracked by neurons.collect, later retrieved
+
+    summation = nn.Linear(num_classes-1, 1, bias=False)
+    summation.weight.fill_(1.0)
+
+    return nn.Sequential(
+        model,  # num_classes outputs
+        subtraction,  # num_classes-1 outputs
+        exp_multistream,  # num_classes-1 outputs
+        summation,  # 1 output
+    )
+
+
+def approximate_exponential_piecewise(params: ExpParams) -> nn.Sequential:
+    points = find_points(params.xmin, params.xmax, params.num_internal)
     points = torch.from_numpy(points).to(dtype=torch.get_default_dtype())
     layers = construct_piecewise_layers(points)
     return layers
 
 
-def to_multistream(exp_layers: nn.Sequential) -> nn.Sequential:
+def exp_approx_to_multistream(exp_layers: nn.Sequential) -> nn.Sequential:
     l1, relu, l2 = exp_layers
     hidden = l1.out_features
 

@@ -5,18 +5,14 @@ import torch.nn.functional as F
 from classerr.utils import AppError
 
 
-@dataclass
 class Message:
-    point: torch.Tensor
-    s_weight: torch.Tensor
-    s_bias: torch.Tensor
-
     def __init__(self, point: torch.Tensor):
         """'point' needs to be a single input (not a batch)"""
-        self.point = point.unsqueeze(0)  # batch-like
+        self.point: torch.Tensor = point.unsqueeze(0)  # batch-like
         # create a unit matrix with a shape corresponding to the input
-        self.s_weight = torch.eye(point.numel()).reshape((-1, *point.shape))
-        self.s_bias = torch.zeros_like(self.point)
+        self.s_weight: torch.Tensor = torch.eye(point.numel()).reshape((-1, *point.shape))
+        self.s_bias: torch.Tensor = torch.zeros_like(self.point)
+        self.tracked: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
 
     def apply(self, module: nn.Module):
         self.point = module(self.point)
@@ -39,11 +35,35 @@ class Constraints:
     S_bias: list[torch.Tensor] = field(default_factory=list)
     neuron_states: list[torch.Tensor] = field(default_factory=list)
 
+    def to_lp(self) -> tuple[torch.Tensor, torch.Tensor]:
+        A_ub = []
+        b_ub = []
+
+        # (U)  Ax + b >= 0
+        #         -Ax <= b
+        if self.U_weight:
+            A_ub.append(-torch.cat(self.U_weight))
+            b_ub.append(torch.cat(self.U_bias))
+
+        # (S)  Ax + b <= 0
+        #          Ax <= -b
+        if self.S_weight:
+            A_ub.append(torch.cat(self.S_weight))
+            b_ub.append(-torch.cat(self.S_bias))
+
+        return torch.cat(A_ub), torch.cat(b_ub)
+
 
 @torch.no_grad()
 def collect(module: nn.Module, message: Message, constraints: Constraints) -> Message:
     """passes message through the module and collects necessary information;
     note that the message is modified **in place**"""
+
+    # track the input of this module if we want it to be tracked
+    track_input = getattr(module, 'track_input', None)
+    if track_input is not None:
+        message.tracked[track_input] = (message.s_weight.clone(), message.s_bias.clone())
+
     match module:
         case nn.Sequential():
             for submodule in module:

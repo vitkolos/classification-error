@@ -2,6 +2,7 @@ import dataclasses
 from typing import Any
 import torch
 
+import classerr.exponential
 import classerr.neurons
 import classerr.hitandrun
 import classerr.solving
@@ -43,44 +44,95 @@ class PolytopeResult:
 
 class Subpolytopes:
     def __init__(self) -> None:
+        self.lp_orig: LinearProgram | None = None
         self.polytopes: dict[Any, OptimizationResult] = {}
         self.exploration: list[tuple[int, OptimizationResult]] = []
         self.widths_cls: list = []
         self.radii_cls: list = []
 
 
-def lp_from_net(net: torch.nn.Module, bounds: Bounds, point: torch.Tensor) -> LinearProgram:
-    """'point' needs to be a single input (not a batch)"""
+def collect_from_net(net: torch.nn.Module, point: torch.Tensor):
     constraints = classerr.neurons.Constraints()
     message = classerr.neurons.Message(point)
     message = classerr.neurons.collect(net, message, constraints)
+    return message, constraints
 
-    A_ub = []
-    b_ub = []
 
-    # (U)  Ax + b >= 0
-    #         -Ax <= b
-    if constraints.U_weight:
-        A_ub.append(-torch.cat(constraints.U_weight))
-        b_ub.append(torch.cat(constraints.U_bias))
-
-    # (S)  Ax + b <= 0
-    #          Ax <= -b
-    if constraints.S_weight:
-        A_ub.append(torch.cat(constraints.S_weight))
-        b_ub.append(-torch.cat(constraints.S_bias))
-
+def lp_from_net(net: torch.nn.Module, bounds: Bounds, point: torch.Tensor) -> LinearProgram:
+    """'point' needs to be a single input (not a batch)"""
+    message, constraints = collect_from_net(net, point)
+    A_ub, b_ub = constraints.to_lp()
     objective = message.s_weight
     bias = message.s_bias
 
     return LinearProgram(
         bounds,
-        torch.cat(A_ub),
-        torch.cat(b_ub),
+        A_ub,
+        b_ub,
         objective,
         bias,
         maximize=True,
         neuron_states=constraints.neuron_states
+    )
+
+
+def analyze_cross_entropy(
+    metadata: Metadata,
+    model_orig: torch.nn.Module,
+    model_aprx: torch.nn.Module,
+    point: torch.Tensor,
+    target: int,
+    prob_threshold: float,
+) -> PolytopeResult:
+    result = PolytopeResult()
+    lp = construct_cross_entropy_lp(metadata, model_orig, model_aprx, point, target, prob_threshold)
+
+    result.width_pt = polytope_widths(lp)
+    result.width = result.width_pt.mean().item()
+
+    max_err = classerr.solving.solve(lp)
+    result.point_max_err = max_err.x.reshape_as(point)
+    result.predict(model_orig, model_aprx)
+    return result
+
+
+def construct_cross_entropy_lp(
+    metadata: Metadata,
+    model_orig: torch.nn.Module,
+    model_aprx: torch.nn.Module,
+    point: torch.Tensor,
+    target: int,
+    prob_threshold: float,
+):
+    if prob_threshold < 0.5 or prob_threshold >= 1.0:
+        raise ValueError
+
+    exp_params = classerr.exponential.ExpParams(-5, 5, 14)
+    sen_orig = classerr.exponential.create_sum_exp_net(model_orig, metadata.num_classes, target, exp_params)
+    sen_aprx = classerr.exponential.create_sum_exp_net(model_aprx, metadata.num_classes, target, exp_params)
+    message_orig, constraints_orig = collect_from_net(sen_orig, point)
+    message_aprx, constraints_aprx = collect_from_net(sen_aprx, point)
+    A_orig, b_orig = constraints_orig.to_lp()
+    A_aprx, b_aprx = constraints_aprx.to_lp()
+
+    # w*x + b <= (1-p)/p
+    # w*x <= (1-p)/p - b
+    A_prob = message_orig.s_weight.t()
+    b_prob = (1-prob_threshold)/prob_threshold - message_orig.s_bias.squeeze(0)
+
+    # exp_input <= exp_params.xmax
+    # w*x <= xmax - b
+    weight_exp, bias_exp = message_aprx.tracked['exp']
+    A_exp = weight_exp.t()
+    b_exp = exp_params.xmax - bias_exp.squeeze(0)
+
+    return LinearProgram(
+        bounds=metadata.bounds,
+        A_ub=torch.cat([A_orig, A_aprx, A_prob, A_exp]),
+        b_ub=torch.cat([b_orig, b_aprx, b_prob, b_exp]),
+        objective=message_aprx.s_weight.squeeze(1),
+        bias=message_aprx.s_bias.squeeze(0),
+        neuron_states=constraints_orig.neuron_states+constraints_aprx.neuron_states,
     )
 
 
@@ -94,14 +146,14 @@ def analyze_polytope_sub(
     metadata: Metadata,
     model_orig: torch.nn.Module,
     model_aprx: torch.nn.Module,
-    lp_orig: LinearProgram,
-    lp_aprx: LinearProgram,
     point: torch.Tensor,
     target: int,
     spt: Subpolytopes,
     generalized_acc_widths: bool,
 ) -> PolytopeResult:
     result = PolytopeResult()
+    lp_orig = lp_from_net(model_orig, metadata.bounds, point)
+    lp_aprx = lp_from_net(model_aprx, metadata.bounds, point)
     A_sub, b_sub = correct_polytope_constraints(target, lp_orig, lp_aprx)
     polytope_sub = Polytope(metadata.bounds, A_sub, b_sub)
 
@@ -114,6 +166,7 @@ def analyze_polytope_sub(
     result.predict(model_orig, model_aprx)
 
     # initialize the exploration of the extended polytope
+    spt.lp_orig = lp_orig
     lp_sub_hashable = (lp_orig.to_polytope_hashable(), lp_aprx.to_polytope_hashable())
     spt.polytopes[lp_sub_hashable] = max_err
     spt.exploration.append((1, max_err))
@@ -131,14 +184,14 @@ def analyze_polytope_ext(
     metadata: Metadata,
     model_orig: torch.nn.Module,
     model_aprx: torch.nn.Module,
-    lp_orig: LinearProgram,
     point: torch.Tensor,
     target: int,
     spt: Subpolytopes,
     generalized_acc_widths: bool,
 ) -> PolytopeResult:
+    assert spt.lp_orig is not None
     result = PolytopeResult()
-    A_ext, b_ext = correct_polytope_constraints(target, lp_orig, lp_aprx=None)
+    A_ext, b_ext = correct_polytope_constraints(target, spt.lp_orig, lp_aprx=None)
     polytope_ext = Polytope(metadata.bounds, A_ext, b_ext)
 
     result.width_pt = polytope_widths(polytope_ext)

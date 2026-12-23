@@ -106,14 +106,12 @@ def single(
     generalized_acc_widths: bool = False,
 ) -> dict[str, opt.PolytopeResult]:
     """'point' needs to be a single input (not a batch)"""
-    lp_orig = opt.lp_from_net(model_orig, metadata.bounds, point)
-    lp_aprx = opt.lp_from_net(model_aprx, metadata.bounds, point)
     spt = opt.Subpolytopes()
 
     result_point = opt.analyze_point(model_orig, model_aprx, point)
-    result_sub = opt.analyze_polytope_sub(metadata, model_orig, model_aprx, lp_orig,
-                                          lp_aprx, point, target, spt, generalized_acc_widths)
-    result_ext = opt.analyze_polytope_ext(metadata, model_orig, model_aprx, lp_orig,
-                                          point, target, spt, generalized_acc_widths)
+    result_sub, result_ext = None, None
+    # result_sub = opt.analyze_polytope_sub(metadata, model_orig, model_aprx, point, target, spt, generalized_acc_widths)
+    # result_ext = opt.analyze_polytope_ext(metadata, model_orig, model_aprx, point, target, spt, generalized_acc_widths)
+    result_ce = opt.analyze_cross_entropy(metadata, model_orig, model_aprx, point, target, prob_threshold=0.5)
 
-    return {'result_point': result_point, 'result_sub': result_sub, 'result_ext': result_ext}
+    return {'result_point': result_point, 'result_sub': result_sub, 'result_ext': result_ext, 'result_ce': result_ce}
