@@ -6,7 +6,7 @@ import classerr.exponential
 import classerr.neurons
 import classerr.hitandrun
 import classerr.solving
-from classerr.solving import Polytope, LinearProgram, OptimizationResult, PolytopeHashable
+from classerr.solving import Polytope, LinearProgram, OptimizationResult
 import classerr.utils
 from classerr.utils import Bounds, Metadata
 

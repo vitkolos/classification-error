@@ -1,12 +1,12 @@
 import functools
-from typing import NamedTuple
+import typing
 
 import numpy as np
 import torch
 from torch import nn
 
 
-class ExpParams(NamedTuple):
+class ExpParams(typing.NamedTuple):
     xmin: float
     xmax: float
     num_internal: int
@@ -23,7 +23,7 @@ def create_sum_exp_net(model: nn.Module, num_classes: int, target: int, exp_para
 
     exp_layers = approximate_exponential_piecewise(exp_params)
     exp_multistream = exp_approx_to_multistream(exp_layers)
-    exp_multistream.track_input = 'exp'  # input tracked by neurons.collect, later retrieved
+    setattr(exp_multistream, 'track_input', 'exp')  # input tracked by neurons.collect, later retrieved
 
     summation = nn.Linear(num_classes-1, 1, bias=False)
     summation.weight.fill_(1.0)
@@ -37,26 +37,26 @@ def create_sum_exp_net(model: nn.Module, num_classes: int, target: int, exp_para
 
 
 def approximate_exponential_piecewise(params: ExpParams) -> nn.Sequential:
-    points = find_points(params.xmin, params.xmax, params.num_internal)
-    points = torch.from_numpy(points).to(dtype=torch.get_default_dtype())
+    points_np = find_points(params.xmin, params.xmax, params.num_internal)
+    points = torch.from_numpy(points_np).to(dtype=torch.get_default_dtype())
     layers = construct_piecewise_layers(points)
     return layers
 
 
+@torch.no_grad()
 def exp_approx_to_multistream(exp_layers: nn.Sequential) -> nn.Sequential:
     l1, relu, l2 = exp_layers
+    assert isinstance(l1, nn.Linear) and isinstance(l2, nn.Linear)
     hidden = l1.out_features
 
     conv1 = nn.Conv1d(1, hidden, kernel_size=1)
     conv2 = nn.Conv1d(hidden, 1, kernel_size=1)
+    assert conv1.bias is not None and conv2.bias is not None
 
-    with torch.no_grad():
-        conv1.weight.copy_(l1.weight.unsqueeze(-1))
-        if l1.bias is not None:
-            conv1.bias.copy_(l1.bias)
-        conv2.weight.copy_(l2.weight.unsqueeze(-1))
-        if l2.bias is not None:
-            conv2.bias.copy_(l2.bias)
+    conv1.weight.copy_(l1.weight.unsqueeze(-1))
+    conv1.bias.copy_(l1.bias)
+    conv2.weight.copy_(l2.weight.unsqueeze(-1))
+    conv2.bias.copy_(l2.bias)
 
     return nn.Sequential(
         nn.Unflatten(1, (1, -1)),  # (B, k) -> (B, 1, k)
@@ -124,8 +124,8 @@ def find_points(xmin: float, xmax: float, num_internal: int, tol: float = 1e-6, 
 def plot_exp(params: ExpParams, plot_limits: tuple[int, int], extra_points: list[torch.Tensor] | None = None):
     import matplotlib.pyplot as plt
 
-    points = find_points(params.xmin, params.xmax, params.num_internal)
-    points = torch.from_numpy(points).to(dtype=torch.get_default_dtype())
+    points_np = find_points(params.xmin, params.xmax, params.num_internal)
+    points = torch.from_numpy(points_np).to(dtype=torch.get_default_dtype())
     exp_approx = construct_piecewise_layers(points)
 
     start, stop = plot_limits
